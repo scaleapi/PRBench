@@ -157,7 +157,8 @@ async def run_evals_off_platform(config: Config):
     )
     
     with open(output_filename, "w") as f:
-        json.dump(results, f, indent=2)
+        # NaN marks a response left out after a failed judge call; write it as null so the file is valid JSON
+        json.dump(json_safe(results), f, indent=2, allow_nan=False)
     
     print(f"\nResults saved to: {output_filename}")
     print("Mean (normalized): ", results["mean_normalized"])

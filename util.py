@@ -1,3 +1,4 @@
+import math
 import os
 import pdb
 import asyncio
@@ -361,3 +362,18 @@ def remove_thinking_tags(text: str) -> str:
     text = re.sub(r'\n\s*\n\s*\n', '\n\n', text)  # remove excessive whitespace
     text = text.strip()
     return text
+
+
+def json_safe(obj):
+    """Copy of ``obj`` with non-finite floats (NaN from failed judge calls, inf) replaced by None.
+
+    ``json.dump`` writes NaN as a bare ``NaN`` token, which is not valid JSON and is
+    rejected by standard parsers; ``None`` is written as ``null``.
+    """
+    if isinstance(obj, dict):
+        return {k: json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [json_safe(v) for v in obj]
+    if isinstance(obj, float) and not math.isfinite(obj):
+        return None
+    return obj

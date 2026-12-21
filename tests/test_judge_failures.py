@@ -61,3 +61,22 @@ def test_get_total_points_end_to_end_with_timed_out_penalty_call(monkeypatch):
     )
     assert grades == [["true", "false", "error"]]
     assert points == [2]
+
+
+def test_saved_results_are_valid_json_when_a_judge_call_failed():
+    import json
+
+    import numpy as np
+
+    results = {
+        "mean_normalized": {"m": np.nanmean([0.5, float("nan")])},
+        "points_normalized": {"m": [0.5, float("nan")]},
+        "points_clipped": {"m": [np.float64("nan"), 1 / 3]},
+        "outputs": {"0": {"grades": ["true", "error"], "weights": [2, -1]}},
+    }
+    text = json.dumps(util.json_safe(results), allow_nan=False)
+    loaded = json.loads(text)
+    assert loaded["points_normalized"]["m"] == [0.5, None]
+    assert loaded["points_clipped"]["m"] == [None, 1 / 3]
+    assert loaded["mean_normalized"]["m"] == 0.5
+    assert loaded["outputs"]["0"]["grades"] == ["true", "error"]
