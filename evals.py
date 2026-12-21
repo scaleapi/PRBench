@@ -86,8 +86,12 @@ async def load_process_csv_data_custom_responses(
 
     # Calculate grades and points
     grades, points = await get_total_points(client, sem, judge_model_name, convos, rubrics_texts, weights, cache=_GRADES_CACHE)
-    normalized_points = [get_normalized_points(p, weight) for p, weight in zip(points, weights)]
-    clipped_points = [get_clipped_points(p, weight) for p, weight in zip(points, weights)]
+    normalized_points = [get_normalized_points(p, weight, g) for p, weight, g in zip(points, weights, grades)]
+    clipped_points = [get_clipped_points(p, weight, g) for p, weight, g in zip(points, weights, grades)]
+    n_judge_errors = count_judge_errors(grades)
+    if n_judge_errors[0]:
+        print(f"WARNING: {n_judge_errors[0]} judge calls failed for {response_model_name}; "
+              f"{n_judge_errors[1]} responses are left out of the means")
     outputs = [
         {
             "convo": convo,
@@ -100,7 +104,7 @@ async def load_process_csv_data_custom_responses(
             "field": f
         } for convo, g, p, c, w, r, idx, f in zip(convos, grades, points, categories, weights, rubrics_texts, ids, fields)
     ]
-    return normalized_points, clipped_points, outputs
+    return normalized_points, clipped_points, outputs, n_judge_errors
 
 async def run_evals_off_platform(config: Config):
 
@@ -116,7 +120,7 @@ async def run_evals_off_platform(config: Config):
 
     async with AsyncOpenAI(api_key=config.get_litellm_key(), base_url=config.base_url) as client:
         for response_model_name in response_model_names:
-            normalized_points, clipped_points, outputs = await load_process_csv_data_custom_responses(
+            normalized_points, clipped_points, outputs, n_judge_errors = await load_process_csv_data_custom_responses(
                 client,
                 config.judge_model_name,
                 response_model_name,
@@ -124,12 +128,14 @@ async def run_evals_off_platform(config: Config):
                 config=config
             )
 
-            results["mean_normalized"][response_model_name] = np.mean(normalized_points)
-            results["std_normalized"][response_model_name] = np.std(normalized_points)
+            results["n_judge_errors"][response_model_name] = {"failed_calls": n_judge_errors[0], "responses_excluded": n_judge_errors[1]}
+            results["mean_normalized"][response_model_name] = np.nanmean(normalized_points)
+            results["std_normalized"][response_model_name] = np.nanstd(normalized_points)
             results["points_normalized"][response_model_name] = normalized_points
 
-            results["mean_clipped"][response_model_name] = max(0, np.mean(clipped_points))
-            results["std_clipped"][response_model_name] = np.std(clipped_points)
+            mean_clipped = np.nanmean(clipped_points)
+            results["mean_clipped"][response_model_name] = mean_clipped if np.isnan(mean_clipped) else max(0, mean_clipped)
+            results["std_clipped"][response_model_name] = np.nanstd(clipped_points)
             results["points_clipped"][response_model_name] = clipped_points
 
             outputs_dict = {}
@@ -156,6 +162,7 @@ async def run_evals_off_platform(config: Config):
     print(f"\nResults saved to: {output_filename}")
     print("Mean (normalized): ", results["mean_normalized"])
     print("Mean (clipped): ", results["mean_clipped"])
+    print("Failed judge calls / responses left out of the means: ", results["n_judge_errors"])
 
 if __name__ == "__main__":
     config_path = sys.argv[1] if len(sys.argv) > 1 else "config.yaml"
