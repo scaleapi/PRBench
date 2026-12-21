@@ -1,3 +1,4 @@
+import math
 import os
 import pdb
 import asyncio
@@ -176,7 +177,9 @@ async def get_total_points(client, sem, judge_model_name, convos, rubrics_texts,
     ]
     print("Grading final response")
     grades = await tqdm_asyncio.gather(*tasks)
-    points = [sum([GRADE_MAP[g]*w for g, w in zip(grade, weight)]) for grade, weight in zip(grades, weights)]
+    # Failed judge calls ("error") add no points here; get_normalized_points / get_clipped_points
+    # report any response with a failed call as NaN rather than as a score.
+    points = [sum([GRADE_MAP[g]*w for g, w in zip(grade, weight) if g in GRADE_MAP]) for grade, weight in zip(grades, weights)]
     return grades, points
 
 
@@ -198,27 +201,39 @@ async def list_query(client, sem, model_name, prompts: List[str], kwargs={}, tim
 
 
 def get_criteria_met(response):
+    """Return "true" or "false" for a clean verdict, or "error" if the judge call failed.
+
+    A failed call must not be scored as "false": on a penalty criterion (negative weight)
+    "false" means "not violated" and would raise the score.
+    """
 
     if response == "N/A":
         print(f"Grading timed out")
-        return "false"
+        return "error"
 
     if not isinstance(response, str):
         print(f"Response is not a string: {response}")
-        return "false"
+        return "error"
 
     grade = response.split('criteria_met":')[-1].split("\n")[0].strip()
 
     if "true" in grade.lower() and "false" in grade.lower():
         print(f"Unknown grade for response: {response}")
-        return "false"
+        return "error"
     if "true" in grade.lower():
         return "true"
     elif "false" in grade.lower():
         return "false"
     else:
         print(f"Unknown grade for response: {response}")
-        return "false"
+        return "error"
+
+
+def count_judge_errors(grades):
+    """(failed judge calls, responses with at least one failed call) over per-response grade lists."""
+    n_calls = sum(1 for grade in grades for g in grade if g == "error")
+    n_responses = sum(1 for grade in grades if "error" in grade)
+    return n_calls, n_responses
 
 
 def create_convo(convo: List[Tuple[str, str]]):
@@ -239,13 +254,24 @@ def extract_rubric(row):
     return [Criterion(c) for c in rubric]
 
 
-def get_normalized_points(point_total, weights):
+def get_normalized_points(point_total, weights, grades=None):
+    """Normalize to [0, 1]. With ``grades``, a response with any failed ("error") judge call is NaN.
+
+    Leaving a failed criterion out of the sums is not enough: for a penalty criterion that
+    leaves the clipped score exactly where scoring it "false" put it. The response is
+    reported as unscored instead.
+    """
+    if grades is not None and "error" in grades:
+        return float("nan")
     min_weight = sum([w for w in weights if w < 0])
     max_weight = sum([w for w in weights if w > 0])
     return (point_total - min_weight) / (max_weight - min_weight)
 
 
-def get_clipped_points(point_total, weights):
+def get_clipped_points(point_total, weights, grades=None):
+    """Points over the maximum positive weight. With ``grades``, a response with any failed judge call is NaN."""
+    if grades is not None and "error" in grades:
+        return float("nan")
     max_weight = sum([w for w in weights if w > 0])
     return point_total / max_weight
 
@@ -336,3 +362,18 @@ def remove_thinking_tags(text: str) -> str:
     text = re.sub(r'\n\s*\n\s*\n', '\n\n', text)  # remove excessive whitespace
     text = text.strip()
     return text
+
+
+def json_safe(obj):
+    """Copy of ``obj`` with non-finite floats (NaN from failed judge calls, inf) replaced by None.
+
+    ``json.dump`` writes NaN as a bare ``NaN`` token, which is not valid JSON and is
+    rejected by standard parsers; ``None`` is written as ``null``.
+    """
+    if isinstance(obj, dict):
+        return {k: json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [json_safe(v) for v in obj]
+    if isinstance(obj, float) and not math.isfinite(obj):
+        return None
+    return obj
